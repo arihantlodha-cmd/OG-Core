@@ -830,6 +830,46 @@ def _retry_root_if_failed(solutions, fun, x0, args, p):
     return solutions
 
 
+def _retry_fresh_start_if_failed(solutions, fun, x0, args, p):
+    """
+    Re-solve a lifetime household problem from neutral starting points when
+    every method tried from ``x0`` has failed.
+
+    ``x0`` comes from the previous outer-loop iteration. If a cohort's
+    solve once ends away from a root, its bad solution becomes the next
+    starting point and all root finders can keep failing from it. Here the
+    labor half of the guess is replaced by a flat interior value (and the
+    savings half rescaled). Converged solutions are returned unchanged.
+
+    Args:
+        solutions (OptimizeResult): best result so far
+        fun (function): the residual function
+        x0 (array_like): initial guess, savings then labor (equal halves)
+        args (tuple): extra arguments passed to ``fun``
+        p (OG-Core Specifications object): model parameters
+
+    Returns:
+        solutions (OptimizeResult): the best result found
+    """
+    if _root_converged(solutions, p):
+        return solutions
+    half = len(x0) // 2
+    b0 = np.asarray(x0[:half], float)
+    for b_scale, n_share in ((1.0, 0.4), (0.5, 0.4), (1.5, 0.25), (1.0, 0.6)):
+        n0 = np.full(half, n_share * p.ltilde)
+        start = np.concatenate([b_scale * b0, n0])
+        for method in (p.FOC_root_method, "lm"):
+            retry = opt.root(
+                fun, start, args=args, method=method, tol=MINIMIZER_TOL
+            )
+            if np.abs(retry.fun).max() < np.abs(solutions.fun).max():
+                solutions = retry
+            if _root_converged(solutions, p):
+                logger.debug("Household solve converged from a fresh start")
+                return solutions
+    return solutions
+
+
 def inner_loop(guesses, outer_loop_vars, initial_values, ubi, j, ind, p):
     """
     Given path of economic aggregates and factor prices, solves
@@ -1014,6 +1054,9 @@ def inner_loop(guesses, outer_loop_vars, initial_values, ubi, j, ind, p):
         solutions = _retry_root_if_failed(
             solutions, twist_doughnut, _tri_x0, _tri_args, p
         )
+        solutions = _retry_fresh_start_if_failed(
+            solutions, twist_doughnut, _tri_x0, _tri_args, p
+        )
 
         b_vec = solutions.x[: s + 2]
         b_mat[ind2, p.S - (s + 2) + ind2] = b_vec
@@ -1109,6 +1152,9 @@ def inner_loop(guesses, outer_loop_vars, initial_values, ubi, j, ind, p):
             solutions, twist_doughnut, _td_x0, _td_args, p, _bj_jac
         )
         solutions = _retry_root_if_failed(
+            solutions, twist_doughnut, _td_x0, _td_args, p
+        )
+        solutions = _retry_fresh_start_if_failed(
             solutions, twist_doughnut, _td_x0, _td_args, p
         )
         b_vec = solutions.x[: p.S]
